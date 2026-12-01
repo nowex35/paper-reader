@@ -77,6 +77,7 @@
   "settings.panel_display": "面板显示",
   "settings.show_ai_panel": "显示AI面板",
   "settings.dark_mode": "深色模式",
+  "settings.pdf_light": "深色模式下 PDF 保持原色",
   "settings.ui_language": "界面语言",
   "settings.ui_language_desc": "切换应用的显示语言。解说语言可通过「母语」设置单独更改。",
   "settings.skip_translation": "跳过翻译部分",

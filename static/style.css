@@ -64,6 +64,10 @@ html, body { height: 100%; margin: 0; }
   --shadow-card: 0 1px 6px rgba(0,0,0,.4);
   --shadow-popover: 0 6px 20px rgba(0,0,0,.5);
   --pdf-filter: invert(0.88) hue-rotate(180deg);
+}
+/* 設定「ダークモードでも PDF は元の色で表示」 */
+[data-theme="dark"][data-pdf-light] {
+  --pdf-filter: none;
   --overlay-bg: rgba(26, 26, 30, .55);
   --select-bg: rgba(76, 141, 255, .35);
   --disabled-bg: #2a2a2e;

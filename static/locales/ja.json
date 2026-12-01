@@ -77,6 +77,7 @@
   "settings.panel_display": "パネル表示",
   "settings.show_ai_panel": "AIパネルを表示",
   "settings.dark_mode": "ダークモード",
+  "settings.pdf_light": "ダークモードでも PDF は元の色で表示",
   "settings.ui_language": "UI言語",
   "settings.ui_language_desc": "アプリの表示言語を切り替えます。解説の言語は「母国語」設定で別途変更できます。",
   "settings.native_language": "母国語",

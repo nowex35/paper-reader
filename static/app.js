@@ -2949,13 +2949,39 @@ const Memo = (() => {
 /* ---------- ダークモード ---------- */
 (() => {
   const chk = document.getElementById("settingsDarkMode");
-  function apply(dark) {
+  const mq = window.matchMedia ? window.matchMedia("(prefers-color-scheme: dark)") : null;
+  function show(dark) {
     document.documentElement.dataset.theme = dark ? "dark" : "";
-    localStorage.setItem("darkMode", dark ? "1" : "0");
     if (chk) chk.checked = dark;
   }
+  function apply(dark) {
+    show(dark);
+    localStorage.setItem("darkMode", dark ? "1" : "0");
+  }
   if (chk) chk.addEventListener("change", () => apply(chk.checked));
-  apply(localStorage.getItem("darkMode") === "1");
+  // 設定画面で一度も切り替えていなければ、macOS / Windows の外観に合わせる
+  const saved = localStorage.getItem("darkMode");
+  if (saved === null) {
+    show(!!(mq && mq.matches));
+    if (mq) mq.addEventListener("change", (e) => {
+      if (localStorage.getItem("darkMode") === null) show(e.matches);
+    });
+  } else {
+    show(saved === "1");
+  }
+
+  // ダークモードでも PDF だけは反転せず元の色で表示する
+  const pdfChk = document.getElementById("settingsPdfLight");
+  function applyPdfLight(on) {
+    if (on) document.documentElement.dataset.pdfLight = "1";
+    else delete document.documentElement.dataset.pdfLight;
+    if (pdfChk) pdfChk.checked = on;
+  }
+  if (pdfChk) pdfChk.addEventListener("change", () => {
+    localStorage.setItem("pdfLight", pdfChk.checked ? "1" : "0");
+    applyPdfLight(pdfChk.checked);
+  });
+  applyPdfLight(localStorage.getItem("pdfLight") === "1");
 })();
 
 /* ---------- レイアウト切替 ---------- */
@@ -3377,11 +3403,16 @@ const Memo = (() => {
       }
       const aiCheck = document.getElementById("settingsAiPanel");
       if (aiCheck) aiCheck.checked = true;
-      // ダークモードをオフに
-      document.documentElement.dataset.theme = "";
-      localStorage.setItem("darkMode", "0");
+      // ダークモードを「OS の外観に合わせる」に戻す
+      localStorage.removeItem("darkMode");
+      const sysDark = !!(window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches);
+      document.documentElement.dataset.theme = sysDark ? "dark" : "";
       const dmc = document.getElementById("settingsDarkMode");
-      if (dmc) dmc.checked = false;
+      if (dmc) dmc.checked = sysDark;
+      localStorage.removeItem("pdfLight");
+      delete document.documentElement.dataset.pdfLight;
+      const plc = document.getElementById("settingsPdfLight");
+      if (plc) plc.checked = false;
       // 母国語・UI言語・翻訳スキップをデフォルトに
       await fetch("/api/settings", {
         method: "PUT",
