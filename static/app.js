@@ -1278,6 +1278,39 @@ const Conversations = (() => {
   return { load, push, reset };
 })();
 
+/* 新しいカードを画面の上端から始める。生成中は追従スクロールしない（読んでいる位置を動かさない）。
+   カードが短いうちは下に余白がなく上端まで送れないので、カードの後ろに空白を置き、
+   カードが伸びた分だけ空白を縮める（全体の高さが変わらないので表示位置も動かない）。 */
+let cardSpacerObserver = null;
+function scrollCardIntoView(card) {
+  const results = els.results;
+  const cs = getComputedStyle(results);
+  const padTop = parseFloat(cs.paddingTop) || 0;
+  const padBottom = parseFloat(cs.paddingBottom) || 0;
+  const cardGap = parseFloat(getComputedStyle(card).marginBottom) || 0;
+
+  let spacer = results.querySelector(".cardSpacer");
+  if (!spacer) {
+    spacer = document.createElement("div");
+    spacer.className = "cardSpacer";
+    spacer.setAttribute("aria-hidden", "true");
+  }
+  results.appendChild(spacer); // 常に最後のカードの直後に置く
+
+  const fit = () => {
+    const room = results.clientHeight - padTop - padBottom - cardGap - card.offsetHeight;
+    spacer.style.height = Math.max(0, room) + "px";
+  };
+  fit();
+  if (cardSpacerObserver) cardSpacerObserver.disconnect();
+  cardSpacerObserver = new ResizeObserver(fit);
+  cardSpacerObserver.observe(card);
+  cardSpacerObserver.observe(results);
+
+  const top = card.getBoundingClientRect().top - results.getBoundingClientRect().top - padTop;
+  results.scrollTop += top;
+}
+
 /* ---------- 解説リクエスト ---------- */
 async function explain(text, context, mode) {
   mode = mode || "explain";
@@ -1295,15 +1328,9 @@ async function explain(text, context, mode) {
   body.textContent = I18n.t("explain.generating");
   body.classList.add("waiting");
   els.results.appendChild(card);
-  els.results.scrollTop = els.results.scrollHeight;
+  scrollCardIntoView(card);
 
   let acc = "";
-  let pinBottom = true;
-  const onScroll = () => {
-    const gap = els.results.scrollHeight - els.results.scrollTop - els.results.clientHeight;
-    if (gap > 30) pinBottom = false;
-  };
-  els.results.addEventListener("scroll", onScroll);
   try {
     const resp = await fetch("/api/explain", {
       method: "POST",
@@ -1322,13 +1349,10 @@ async function explain(text, context, mode) {
       acc += dec.decode(value, { stream: true });
       body.classList.remove("waiting");
       body.innerHTML = renderMarkdown(acc);
-      if (pinBottom) els.results.scrollTop = els.results.scrollHeight;
     }
   } catch (e) {
     acc = `> ⚠️ ${e.message}`;
     body.innerHTML = renderMarkdown(acc);
-  } finally {
-    els.results.removeEventListener("scroll", onScroll);
   }
   card.classList.remove("loading");
   if (acc) Conversations.push("explain", text, acc);
@@ -1439,15 +1463,9 @@ const Ask = (() => {
     body.textContent = I18n.t("ask.generating");
     body.classList.add("waiting");
     els.results.appendChild(card);
-    els.results.scrollTop = els.results.scrollHeight;
+    scrollCardIntoView(card);
 
     let acc = "";
-    let pinBottom = true;
-    const onScroll = () => {
-      const gap = els.results.scrollHeight - els.results.scrollTop - els.results.clientHeight;
-      if (gap > 30) pinBottom = false;
-    };
-    els.results.addEventListener("scroll", onScroll);
     try {
       const needPaper = paperCachedId !== currentPdfId;
       const payload = { question: q, selection, history, paper_id: currentPdfId };
@@ -1469,7 +1487,6 @@ const Ask = (() => {
         acc += dec.decode(value, { stream: true });
         body.classList.remove("waiting");
         body.innerHTML = renderMarkdown(acc);
-        if (pinBottom) els.results.scrollTop = els.results.scrollHeight;
       }
       paperCachedId = currentPdfId;
       history.push({
@@ -1480,8 +1497,6 @@ const Ask = (() => {
     } catch (e) {
       acc = `> ⚠️ ${e.message}`;
       body.innerHTML = renderMarkdown(acc);
-    } finally {
-      els.results.removeEventListener("scroll", onScroll);
     }
     card.classList.remove("loading");
     const srcText = card.querySelector(".src").textContent;
@@ -2949,13 +2964,39 @@ const Memo = (() => {
 /* ---------- ダークモード ---------- */
 (() => {
   const chk = document.getElementById("settingsDarkMode");
-  function apply(dark) {
+  const mq = window.matchMedia ? window.matchMedia("(prefers-color-scheme: dark)") : null;
+  function show(dark) {
     document.documentElement.dataset.theme = dark ? "dark" : "";
-    localStorage.setItem("darkMode", dark ? "1" : "0");
     if (chk) chk.checked = dark;
   }
+  function apply(dark) {
+    show(dark);
+    localStorage.setItem("darkMode", dark ? "1" : "0");
+  }
   if (chk) chk.addEventListener("change", () => apply(chk.checked));
-  apply(localStorage.getItem("darkMode") === "1");
+  // 設定画面で一度も切り替えていなければ、macOS / Windows の外観に合わせる
+  const saved = localStorage.getItem("darkMode");
+  if (saved === null) {
+    show(!!(mq && mq.matches));
+    if (mq) mq.addEventListener("change", (e) => {
+      if (localStorage.getItem("darkMode") === null) show(e.matches);
+    });
+  } else {
+    show(saved === "1");
+  }
+
+  // ダークモードでも PDF だけは反転せず元の色で表示する
+  const pdfChk = document.getElementById("settingsPdfLight");
+  function applyPdfLight(on) {
+    if (on) document.documentElement.dataset.pdfLight = "1";
+    else delete document.documentElement.dataset.pdfLight;
+    if (pdfChk) pdfChk.checked = on;
+  }
+  if (pdfChk) pdfChk.addEventListener("change", () => {
+    localStorage.setItem("pdfLight", pdfChk.checked ? "1" : "0");
+    applyPdfLight(pdfChk.checked);
+  });
+  applyPdfLight(localStorage.getItem("pdfLight") === "1");
 })();
 
 /* ---------- レイアウト切替 ---------- */
@@ -3377,11 +3418,16 @@ const Memo = (() => {
       }
       const aiCheck = document.getElementById("settingsAiPanel");
       if (aiCheck) aiCheck.checked = true;
-      // ダークモードをオフに
-      document.documentElement.dataset.theme = "";
-      localStorage.setItem("darkMode", "0");
+      // ダークモードを「OS の外観に合わせる」に戻す
+      localStorage.removeItem("darkMode");
+      const sysDark = !!(window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches);
+      document.documentElement.dataset.theme = sysDark ? "dark" : "";
       const dmc = document.getElementById("settingsDarkMode");
-      if (dmc) dmc.checked = false;
+      if (dmc) dmc.checked = sysDark;
+      localStorage.removeItem("pdfLight");
+      delete document.documentElement.dataset.pdfLight;
+      const plc = document.getElementById("settingsPdfLight");
+      if (plc) plc.checked = false;
       // 母国語・UI言語・翻訳スキップをデフォルトに
       await fetch("/api/settings", {
         method: "PUT",

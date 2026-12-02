@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unicodedata
 import webbrowser
 from pathlib import Path
@@ -56,6 +57,15 @@ OLLAMA_MODEL = os.environ.get("OLLAMA_MODEL", "qwen3.5:4b").strip()
 # 環境（PLaMo 3 未対応の古い Ollama・モデル未取得）では OLLAMA_MODEL が訳も書く。
 TRANSLATE_MODEL = os.environ.get(
     "TRANSLATE_MODEL", "hf.co/pfnet/plamo-3-translate-2b-GGUF:Q4_K_M").strip()
+# Apple silicon では MLX 版の PLaMo 3 Translate（例: plamo-3-translate-8b-MLX-4bit）も使える。
+# アプリのフォルダの models/ に置くか、PLAMO_MLX_MODEL にモデルのフォルダを書くと、同梱の
+# serve.py をアプリが自分で起動して訳をそちらに任せる（Ollama の TRANSLATE_MODEL は
+# MLX が動かないときの予備になる）。
+# PLAMO_MLX_PYTHON: mlx-lm を入れた Python（既定はアプリのフォルダの .venv-mlx）。
+# PLAMO_MLX_URL: すでに起動している serve.py に繋ぐ場合だけ指定（例 http://127.0.0.1:8000）。
+PLAMO_MLX_MODEL = os.path.expanduser(os.environ.get("PLAMO_MLX_MODEL", "").strip())
+PLAMO_MLX_PYTHON = os.path.expanduser(os.environ.get("PLAMO_MLX_PYTHON", "").strip())
+PLAMO_MLX_URL = os.environ.get("PLAMO_MLX_URL", "").strip().rstrip("/")
 
 # 質問機能はクラウドLLM（Codex / Gemini / OpenAI / Anthropic、または OpenAI 互換の custom）に投げる。
 # 翻訳=ローカル(Ollama)、質問=クラウドという役割分担。
@@ -459,10 +469,9 @@ def _pfml_text(s: str | None) -> str:
     return _PFML_TOKEN_RE.sub("", _sanitize(s)).strip()
 
 
-def stream_plamo_translate(text: str, context: str | None):
-    """PLaMo 3 Translate で選択箇所を日本語に訳す。GGUF 内蔵のチャットテンプレートは
-    Jinja で Ollama には解釈できないため、PFML3 形式のプロンプトを組んで raw で渡す
-    （先頭の BOS は Ollama が付けるので書かない）。"""
+def _plamo_prompt(text: str, context: str | None) -> str:
+    """PFML3 形式の翻訳プロンプト。先頭の BOS は Ollama も mlx-lm のサーバーも
+    自分で付けるので書かない。"""
     prompt = "<|plamo:tag|>dataset<|plamo:msg|>translation"
     ctx = _pfml_text(context)
     if ctx:
@@ -470,6 +479,162 @@ def stream_plamo_translate(text: str, context: str | None):
     prompt += ("<|plamo:tag|>input<|plamo:msg|>" + _pfml_text(text)
                + "<|plamo:tag|>output<|plamo:key|>lang<|plamo:val|>ja"
                + "<|plamo:key|>form<|plamo:val|>plain<|plamo:msg|>")
+    return prompt
+
+
+# ── PLaMo 3 Translate（MLX 版） ──
+# 8B の 4bit で約 6GB のメモリを使うので、モデルがあるときだけ起動する。
+# PLAMO_MLX_MODEL が空なら、アプリのフォルダの models/ に置いた MLX 版を探す
+# （サイズの大きいものを優先）。
+def _find_local_plamo_mlx() -> str:
+    models_dir = BASE_DIR / "models"
+    if not models_dir.is_dir():
+        return ""
+    found = [p for p in models_dir.glob("plamo-3-translate-*MLX*") if (p / "serve.py").is_file()]
+
+    def size_b(p: Path) -> float:
+        m = re.search(r"translate-([\d.]+)b", p.name)
+        return float(m.group(1)) if m else 0.0
+    return str(max(found, key=size_b)) if found else ""
+
+
+if not PLAMO_MLX_MODEL and not PLAMO_MLX_URL and sys.platform == "darwin":
+    PLAMO_MLX_MODEL = _find_local_plamo_mlx()
+
+_mlx_proc: subprocess.Popen | None = None
+_mlx_url = ""
+_mlx_lock = threading.Lock()
+_mlx_unavailable = False
+
+
+def _mlx_python() -> str:
+    if PLAMO_MLX_PYTHON:
+        return PLAMO_MLX_PYTHON
+    venv_py = BASE_DIR / ".venv-mlx" / "bin" / "python"
+    return str(venv_py) if venv_py.exists() else sys.executable
+
+
+def _free_port() -> int:
+    import socket
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def _stop_mlx() -> None:
+    if _mlx_proc and _mlx_proc.poll() is None:
+        _mlx_proc.terminate()
+        try:
+            _mlx_proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            _mlx_proc.kill()
+
+
+atexit.register(_stop_mlx)
+
+
+def _ensure_mlx_server(wait: float = 180.0) -> str:
+    """MLX のサーバーの URL を返す。まだなら serve.py を起動し、応答するまで待つ。"""
+    global _mlx_proc, _mlx_url
+    with _mlx_lock:
+        if PLAMO_MLX_URL:
+            _mlx_url = PLAMO_MLX_URL
+        elif not (_mlx_proc and _mlx_proc.poll() is None):
+            model_dir = Path(PLAMO_MLX_MODEL)
+            if not (model_dir / "serve.py").is_file():
+                raise RuntimeError(f"serve.py not found in {model_dir}")
+            port = _free_port()
+            log = open(BASE_DIR / "plamo-mlx.log", "a", encoding="utf-8")  # noqa: SIM115
+            # serve.py は同じフォルダの server.py を import するので、モデルのフォルダで起動する
+            _mlx_proc = subprocess.Popen(
+                [_mlx_python(), "serve.py", "--model", ".", "--trust-remote-code",
+                 "--host", "127.0.0.1", "--port", str(port)],
+                cwd=model_dir, stdout=log, stderr=subprocess.STDOUT)
+            _mlx_url = f"http://127.0.0.1:{port}"
+            print(f"[naruhodo] starting PLaMo MLX server on port {port}")
+        url = _mlx_url
+    deadline = time.monotonic() + wait
+    while time.monotonic() < deadline:
+        if _mlx_proc is not None and _mlx_proc.poll() is not None:
+            raise RuntimeError(f"PLaMo MLX server exited (code {_mlx_proc.returncode}); "
+                               f"see {BASE_DIR / 'plamo-mlx.log'}")
+        try:
+            if httpx.get(f"{url}/v1/models", timeout=2.0).status_code == 200:
+                return url
+        except httpx.HTTPError:
+            pass
+        time.sleep(0.5)
+    raise RuntimeError("PLaMo MLX server did not become ready in time")
+
+
+def _warm_up_mlx() -> None:
+    # 最初の選択で待たされないよう、起動直後に裏でモデルを読み込んでおく
+    global _mlx_unavailable
+    try:
+        _ensure_mlx_server()
+    except Exception as e:  # noqa: BLE001
+        print(f"[naruhodo] PLaMo MLX unavailable: {e}")
+        _mlx_unavailable = True
+
+
+if PLAMO_MLX_MODEL or PLAMO_MLX_URL:
+    threading.Thread(target=_warm_up_mlx, daemon=True).start()
+
+
+def _stream_plamo_mlx(text: str, context: str | None):
+    url = _ensure_mlx_server()
+    payload = {
+        # mlx-lm のサーバーは model に --model と同じ値を渡すと読み込み済みのものを使う
+        "model": ".",
+        "prompt": _plamo_prompt(text, context),
+        "temperature": 0,
+        "max_tokens": 4096,
+        "stream": True,
+        "stop": ["<|plamo:tag|>", "<|plamo:bos|>"],
+    }
+    timeout = httpx.Timeout(600.0, connect=5.0)
+    with httpx.Client(timeout=timeout) as c:
+        with c.stream("POST", f"{url}/v1/completions", json=payload) as resp:
+            resp.raise_for_status()
+            for line in resp.iter_lines():
+                if not line.startswith("data:"):
+                    continue  # ": keepalive" などのコメント行
+                data = line[5:].strip()
+                if data == "[DONE]":
+                    break
+                try:
+                    obj = json.loads(data)
+                except json.JSONDecodeError:
+                    continue
+                for ch in obj.get("choices") or []:
+                    piece = ch.get("text")
+                    if piece:
+                        yield piece
+
+
+def stream_plamo_translate(text: str, context: str | None):
+    """PLaMo 3 Translate で選択箇所を日本語に訳す。MLX 版を設定していればそちらを使い、
+    動かなければ（最初の文字が出る前に失敗したら）Ollama の版に切り替える。"""
+    global _mlx_unavailable
+    if (PLAMO_MLX_MODEL or PLAMO_MLX_URL) and not _mlx_unavailable:
+        started = False
+        try:
+            for piece in _stream_plamo_mlx(text, context):
+                started = True
+                yield piece
+            return
+        except Exception as e:  # noqa: BLE001
+            if started:
+                raise
+            print(f"[naruhodo] PLaMo MLX failed, falling back to Ollama: {type(e).__name__}: {e}")
+            _mlx_unavailable = True
+    yield from _stream_plamo_ollama(text, context)
+
+
+def _stream_plamo_ollama(text: str, context: str | None):
+    """GGUF 内蔵のチャットテンプレートは Jinja で Ollama には解釈できないため、
+    PFML3 形式のプロンプトを組んで raw で渡す。"""
+    prompt = _plamo_prompt(text, context)
     payload = {
         "model": TRANSLATE_MODEL,
         "prompt": prompt,

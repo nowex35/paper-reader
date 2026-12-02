@@ -2,6 +2,9 @@
 .env.*
 !.env.example
 .venv/
+.venv-mlx/
+plamo-mlx.log
+models/
 __pycache__/
 *.pyc
 pdfs/

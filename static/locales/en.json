@@ -77,6 +77,7 @@
   "settings.panel_display": "Panel Display",
   "settings.show_ai_panel": "Show AI panel",
   "settings.dark_mode": "Dark mode",
+  "settings.pdf_light": "Keep PDF in original colors in dark mode",
   "settings.ui_language": "UI Language",
   "settings.ui_language_desc": "Change the app display language. The explanation language is controlled separately via the \"Native language\" setting.",
   "settings.skip_translation": "Skip translation section",
