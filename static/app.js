@@ -1278,6 +1278,12 @@ const Conversations = (() => {
   return { load, push, reset };
 })();
 
+/* 新しいカードの先頭を見せる。生成中は追従スクロールしない（読んでいる位置を動かさない） */
+function scrollCardIntoView(card) {
+  const top = card.getBoundingClientRect().top - els.results.getBoundingClientRect().top;
+  els.results.scrollTop += top;
+}
+
 /* ---------- 解説リクエスト ---------- */
 async function explain(text, context, mode) {
   mode = mode || "explain";
@@ -1295,15 +1301,9 @@ async function explain(text, context, mode) {
   body.textContent = I18n.t("explain.generating");
   body.classList.add("waiting");
   els.results.appendChild(card);
-  els.results.scrollTop = els.results.scrollHeight;
+  scrollCardIntoView(card);
 
   let acc = "";
-  let pinBottom = true;
-  const onScroll = () => {
-    const gap = els.results.scrollHeight - els.results.scrollTop - els.results.clientHeight;
-    if (gap > 30) pinBottom = false;
-  };
-  els.results.addEventListener("scroll", onScroll);
   try {
     const resp = await fetch("/api/explain", {
       method: "POST",
@@ -1322,13 +1322,10 @@ async function explain(text, context, mode) {
       acc += dec.decode(value, { stream: true });
       body.classList.remove("waiting");
       body.innerHTML = renderMarkdown(acc);
-      if (pinBottom) els.results.scrollTop = els.results.scrollHeight;
     }
   } catch (e) {
     acc = `> ⚠️ ${e.message}`;
     body.innerHTML = renderMarkdown(acc);
-  } finally {
-    els.results.removeEventListener("scroll", onScroll);
   }
   card.classList.remove("loading");
   if (acc) Conversations.push("explain", text, acc);
@@ -1439,15 +1436,9 @@ const Ask = (() => {
     body.textContent = I18n.t("ask.generating");
     body.classList.add("waiting");
     els.results.appendChild(card);
-    els.results.scrollTop = els.results.scrollHeight;
+    scrollCardIntoView(card);
 
     let acc = "";
-    let pinBottom = true;
-    const onScroll = () => {
-      const gap = els.results.scrollHeight - els.results.scrollTop - els.results.clientHeight;
-      if (gap > 30) pinBottom = false;
-    };
-    els.results.addEventListener("scroll", onScroll);
     try {
       const needPaper = paperCachedId !== currentPdfId;
       const payload = { question: q, selection, history, paper_id: currentPdfId };
@@ -1469,7 +1460,6 @@ const Ask = (() => {
         acc += dec.decode(value, { stream: true });
         body.classList.remove("waiting");
         body.innerHTML = renderMarkdown(acc);
-        if (pinBottom) els.results.scrollTop = els.results.scrollHeight;
       }
       paperCachedId = currentPdfId;
       history.push({
@@ -1480,8 +1470,6 @@ const Ask = (() => {
     } catch (e) {
       acc = `> ⚠️ ${e.message}`;
       body.innerHTML = renderMarkdown(acc);
-    } finally {
-      els.results.removeEventListener("scroll", onScroll);
     }
     card.classList.remove("loading");
     const srcText = card.querySelector(".src").textContent;
