@@ -1278,10 +1278,37 @@ const Conversations = (() => {
   return { load, push, reset };
 })();
 
-/* 新しいカードの先頭を見せる。生成中は追従スクロールしない（読んでいる位置を動かさない） */
+/* 新しいカードを画面の上端から始める。生成中は追従スクロールしない（読んでいる位置を動かさない）。
+   カードが短いうちは下に余白がなく上端まで送れないので、カードの後ろに空白を置き、
+   カードが伸びた分だけ空白を縮める（全体の高さが変わらないので表示位置も動かない）。 */
+let cardSpacerObserver = null;
 function scrollCardIntoView(card) {
-  const top = card.getBoundingClientRect().top - els.results.getBoundingClientRect().top;
-  els.results.scrollTop += top;
+  const results = els.results;
+  const cs = getComputedStyle(results);
+  const padTop = parseFloat(cs.paddingTop) || 0;
+  const padBottom = parseFloat(cs.paddingBottom) || 0;
+  const cardGap = parseFloat(getComputedStyle(card).marginBottom) || 0;
+
+  let spacer = results.querySelector(".cardSpacer");
+  if (!spacer) {
+    spacer = document.createElement("div");
+    spacer.className = "cardSpacer";
+    spacer.setAttribute("aria-hidden", "true");
+  }
+  results.appendChild(spacer); // 常に最後のカードの直後に置く
+
+  const fit = () => {
+    const room = results.clientHeight - padTop - padBottom - cardGap - card.offsetHeight;
+    spacer.style.height = Math.max(0, room) + "px";
+  };
+  fit();
+  if (cardSpacerObserver) cardSpacerObserver.disconnect();
+  cardSpacerObserver = new ResizeObserver(fit);
+  cardSpacerObserver.observe(card);
+  cardSpacerObserver.observe(results);
+
+  const top = card.getBoundingClientRect().top - results.getBoundingClientRect().top - padTop;
+  results.scrollTop += top;
 }
 
 /* ---------- 解説リクエスト ---------- */
