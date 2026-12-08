@@ -532,6 +532,47 @@ def _stop_mlx() -> None:
 
 atexit.register(_stop_mlx)
 
+# serve.py をそのまま起動すると、アプリが強制終了されたときに atexit が動かず、
+# 6GB を抱えたまま残り続ける。そこで serve.py の stdin をアプリとのパイプにして、
+# パイプが閉じた（＝アプリがどんな形で終わっても）ら serve.py も自分で終わるようにする。
+# sys.path[0] は作業フォルダになるので、serve.py が import する server.py も見つかる。
+_MLX_BOOT = """\
+import os, runpy, sys, threading
+
+def _exit_when_parent_dies():
+    try:
+        sys.stdin.buffer.read()
+    finally:
+        os._exit(0)
+
+threading.Thread(target=_exit_when_parent_dies, daemon=True).start()
+sys.argv = ["serve.py", *sys.argv[1:]]
+runpy.run_path("serve.py", run_name="__main__")
+"""
+
+
+def _kill_orphan_mlx_servers() -> None:
+    # 上の仕組みが入る前の版が残した serve.py（親がいなくなって launchd の子になったもの）を止める
+    if sys.platform == "win32":
+        return
+    try:
+        out = subprocess.run(["ps", "-axo", "pid=,ppid=,command="],
+                             capture_output=True, text=True, timeout=5).stdout
+    except (OSError, subprocess.SubprocessError):
+        return
+    py = _mlx_python()
+    for line in out.splitlines():
+        parts = line.split(None, 2)
+        if len(parts) < 3 or parts[1] != "1":
+            continue
+        cmd = parts[2]
+        if cmd.startswith(py) and "serve.py --model . --trust-remote-code" in cmd:
+            try:
+                os.kill(int(parts[0]), 15)
+                print(f"[naruhodo] stopped leftover PLaMo MLX server (pid {parts[0]})")
+            except OSError:
+                pass
+
 
 def _ensure_mlx_server(wait: float = 180.0) -> str:
     """MLX のサーバーの URL を返す。まだなら serve.py を起動し、応答するまで待つ。"""
@@ -543,13 +584,14 @@ def _ensure_mlx_server(wait: float = 180.0) -> str:
             model_dir = Path(PLAMO_MLX_MODEL)
             if not (model_dir / "serve.py").is_file():
                 raise RuntimeError(f"serve.py not found in {model_dir}")
+            _kill_orphan_mlx_servers()
             port = _free_port()
             log = open(BASE_DIR / "plamo-mlx.log", "a", encoding="utf-8")  # noqa: SIM115
             # serve.py は同じフォルダの server.py を import するので、モデルのフォルダで起動する
             _mlx_proc = subprocess.Popen(
-                [_mlx_python(), "serve.py", "--model", ".", "--trust-remote-code",
+                [_mlx_python(), "-c", _MLX_BOOT, "--model", ".", "--trust-remote-code",
                  "--host", "127.0.0.1", "--port", str(port)],
-                cwd=model_dir, stdout=log, stderr=subprocess.STDOUT)
+                cwd=model_dir, stdin=subprocess.PIPE, stdout=log, stderr=subprocess.STDOUT)
             _mlx_url = f"http://127.0.0.1:{port}"
             print(f"[naruhodo] starting PLaMo MLX server on port {port}")
         url = _mlx_url
